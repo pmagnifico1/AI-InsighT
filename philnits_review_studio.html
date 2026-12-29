@@ -1,0 +1,571 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PhilNITS Review Studio — GEN IT ML/LLM Review Workbench</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'Segoe UI', 'Roboto', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace']
+          },
+          colors: {
+            canvas: '#f6f7f9',
+            surface: '#ffffff',
+            ink: '#0f172a',
+            navy: '#1e2b58'
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body { background-color: #f6f7f9; color: #0f172a; -webkit-font-smoothing: antialiased; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    .timer-display {
+      font-variant-numeric: tabular-nums;
+      min-width: 4.75rem;
+      text-align: center;
+      display: inline-block;
+      contain: layout style;
+      transition: none;
+      animation: none;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .animate-fade { animation: fadeIn 0.2s ease-out forwards; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col selection:bg-indigo-100 selection:text-indigo-900">
+  <div id="app" class="flex-1 flex flex-col"></div>
+
+  <script>
+  (function () {
+    'use strict';
+
+    const STORAGE_KEY = 'philnits_studio_state_v2';
+    const WORKSPACE_KEY = 'philnits_studio_workspaces_v2';
+    const CACHE_KEY = 'philnits_studio_cache_v2';
+    const API_BASE = 'http://127.0.0.1:8000';
+    const EXAM_BATCH_TAGS = [
+      '2024_AM', '2024_PM', '2025_AM', '2025_PM', '2026_AM',
+      'SUB_A_M1', 'SUB_B_M1', 'SUB_A_M2', 'SUB_B_M2', 'P1_CE', 'CUSTOM_IMPORT'
+    ];
+
+    const SOURCE_META = {
+      philnits_past: { label: 'PhilNITS Past', badge: 'bg-indigo-50 text-indigo-800 border-indigo-200', weight: 1.6 },
+      action_mock:   { label: 'ACTION Mock',   badge: 'bg-sky-50 text-sky-800 border-sky-200',         weight: 1.3 },
+      course_end:    { label: 'Course End',    badge: 'bg-slate-100 text-slate-700 border-slate-200',  weight: 1.0 },
+      skill_check:   { label: 'Skill Check',   badge: 'bg-violet-50 text-violet-800 border-violet-200',weight: 0.85 }
+    };
+
+    const SEED_QUESTIONS = [
+      {
+        question_id: 'PN25A-CS-014',
+        source_type: 'philnits_past',
+        year_or_batch: '2025_AM',
+        domain: 'Technology',
+        lesson_tag: 'Cache & Memory Hierarchy',
+        question_type: 'computation',
+        difficulty: 'Medium',
+        stem: 'A CPU has an L1 cache hit ratio of 92% with a 2 ns access time. Main memory access time is 60 ns. What is the Effective Access Time (EAT)?',
+        options: ['5.6 ns', '7.2 ns', '6.8 ns', '12.4 ns'],
+        correct_answer: '6.8 ns',
+        official_or_verified_solution: 'EAT = 0.92*2 + 0.08*(2+60) = 1.84 + 4.96 = 6.8 ns.',
+        flags: []
+      },
+      {
+        question_id: 'SA2-NET-021',
+        source_type: 'action_mock',
+        year_or_batch: 'SUB_A_M2',
+        domain: 'Technology',
+        lesson_tag: 'Subnetting & TCP/IP',
+        question_type: 'computation',
+        difficulty: 'Medium',
+        stem: 'How many usable host IP addresses are available in a /27 IPv4 subnet?',
+        options: ['32', '30', '62', '14'],
+        correct_answer: '30',
+        official_or_verified_solution: 'Host bits = 32 - 27 = 5; 2^5 - 2 = 30 usable hosts.',
+        flags: []
+      },
+      {
+        question_id: 'SA3-PM-011',
+        source_type: 'action_mock',
+        year_or_batch: 'SUB_A_M2',
+        domain: 'Management',
+        lesson_tag: 'PERT / CPM Scheduling',
+        question_type: 'computation',
+        difficulty: 'Medium',
+        stem: 'A task has Optimistic = 2d, Most Likely = 5d, and Pessimistic = 14d. What is the PERT expected duration (TE)?',
+        options: ['5.0 days', '6.0 days', '7.0 days', '8.0 days'],
+        correct_answer: '6.0 days',
+        official_or_verified_solution: 'TE = (2 + 4*5 + 14) / 6 = 36 / 6 = 6.0 days.',
+        flags: []
+      }
+    ];
+
+    const REVIEWER_LESSONS = [
+      {
+        id: 'rev-cache',
+        lesson_tag: 'Cache & Memory Hierarchy',
+        domain: 'Technology',
+        priority_tier: 'P0 — Critical',
+        source_refs: ['PN25A-CS-014'],
+        analogy: 'L1 cache is sticky notes on your monitor; RAM is desk drawers; disk is the filing cabinet.',
+        definition: 'Fast memory tier storing frequently referenced data to reduce effective access time.',
+        trap: 'Forgetting that a cache miss still pays cache lookup plus main memory access.',
+        solver: { title: 'EAT', formula: 'EAT = h*t_c + (1-h)*(t_c + t_m)', steps: ['0.92*2 + 0.08*62 = 6.8 ns'] }
+      },
+      {
+        id: 'rev-subnet',
+        lesson_tag: 'Subnetting & TCP/IP',
+        domain: 'Technology',
+        priority_tier: 'P0 — Critical',
+        source_refs: ['SA2-NET-021'],
+        analogy: 'A /27 subnet is a 32-door hallway minus network and broadcast doors.',
+        definition: 'CIDR partitions IPv4 blocks by borrowing host bits.',
+        trap: 'Forgetting to subtract 2 usable addresses.',
+        solver: { title: 'Usable Hosts', formula: '2^(32-prefix) - 2', steps: ['2^5 - 2 = 30'] }
+      },
+      {
+        id: 'rev-pert',
+        lesson_tag: 'PERT / CPM Scheduling',
+        domain: 'Management',
+        priority_tier: 'P1 — High',
+        source_refs: ['SA3-PM-011'],
+        analogy: 'PERT weights normal traffic 4x more heavily than best/worst cases.',
+        definition: 'Weighted expected duration estimate.',
+        trap: 'Using an unweighted 3-point average.',
+        solver: { title: 'PERT TE', formula: '(O + 4M + P) / 6', steps: ['(2 + 20 + 14) / 6 = 6.0 days'] }
+      }
+    ];
+
+    function createDefaultState() {
+      return {
+        route: '/dashboard',
+        profileId: 'trainee-a',
+        batchFilter: 'ALL',
+        includeQuarantinedInScoring: false,
+        questions: JSON.parse(JSON.stringify(SEED_QUESTIONS)),
+        quarantinedQuestions: [],
+        backgroundJobs: [],
+        explanationCacheStats: { hits: 0, misses: 0, savedUsd: 0 },
+        weights: { philnits_past: 1.6, action_mock: 1.3, course_end: 1.0, skill_check: 0.85 },
+        accuracyWeight: 0.65,
+        examDate: '2026-04-19',
+        preTestScores: { 'Cache & Memory Hierarchy': 0.35, 'Subnetting & TCP/IP': 0.45, 'PERT / CPM Scheduling': 0.5 },
+        postTestScores: { 'Cache & Memory Hierarchy': 0.78, 'Subnetting & TCP/IP': 0.8, 'PERT / CPM Scheduling': 0.85 },
+        diagnostic: { mode: 'pre', secondsLeft: 900, running: false, index: 0, answers: {}, selectedOption: null, submitted: false, history: [] },
+        reviewer: { selectedId: REVIEWER_LESSONS[0].id, domainFilter: 'ALL', editingKeyQid: null },
+        quiz: { source: 'ALL', batchTag: 'ALL', mode: 'weak_freq', currentId: null, selectedOption: null, submitted: false, mockRunning: false, mockSecondsLeft: 1800, history: [] },
+        importer: { rawText: SEED_QUESTIONS.map(q => JSON.stringify(q)).join('\n'), uploadBatchTag: '2026_AM', uploadFormat: 'JSONL', activeTab: 'etl', report: null, dedupReport: null },
+        scratchpadOpen: false,
+        scratchpadText: 'EAT = 0.92*2 + 0.08*62 = 6.8 ns',
+        toast: null
+      };
+    }
+
+    function loadCache() {
+      try { return JSON.parse(localStorage.getItem(CACHE_KEY) || '{}'); } catch (e) { return {}; }
+    }
+    function saveCache() {
+      try { localStorage.setItem(CACHE_KEY, JSON.stringify(explanationCache)); } catch (e) {}
+    }
+    function getWorkspaces() {
+      try { return JSON.parse(localStorage.getItem(WORKSPACE_KEY) || '{}'); } catch (e) { return {}; }
+    }
+    function saveWorkspaces(ws) {
+      try { localStorage.setItem(WORKSPACE_KEY, JSON.stringify(ws)); } catch (e) {}
+    }
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        const base = createDefaultState();
+        if (!raw) return base;
+        return Object.assign({}, base, JSON.parse(raw));
+      } catch (e) { return createDefaultState(); }
+    }
+
+    let state = loadState();
+    let explanationCache = loadCache();
+    let backendOnline = false;
+    let timerInterval = null;
+    let timerEndEpochMs = null;
+    let mockTimerInterval = null;
+    let mockEndEpochMs = null;
+
+    async function apiPost(path, body) {
+      const res = await fetch(`${API_BASE}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      if (!res.ok) throw new Error(`${path} (${res.status})`);
+      return res.json();
+    }
+
+    async function probeBackend() {
+      try {
+        const res = await fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(1200) });
+        if (!res.ok) throw new Error('offline');
+        backendOnline = true;
+        const rows = await fetch(`${API_BASE}/questions?quarantined=false`).then(r => r.json());
+        const quar = await fetch(`${API_BASE}/questions?quarantined=true`).then(r => r.json());
+        if (Array.isArray(rows) && rows.length) state.questions = rows;
+        if (Array.isArray(quar)) state.quarantinedQuestions = quar;
+        persist(); render();
+      } catch (e) {
+        backendOnline = false; render();
+      }
+    }
+
+    function stopDiagnosticTimer() {
+      if (timerInterval) clearInterval(timerInterval);
+      timerInterval = null; timerEndEpochMs = null; state.diagnostic.running = false;
+    }
+    function startDiagnosticTimer() {
+      stopDiagnosticTimer();
+      timerEndEpochMs = Date.now() + Math.max(0, state.diagnostic.secondsLeft) * 1000;
+      state.diagnostic.running = true;
+      syncTimerDomOnly();
+      timerInterval = setInterval(() => {
+        if (!state.diagnostic.running || !timerEndEpochMs) return stopDiagnosticTimer();
+        const left = Math.max(0, Math.ceil((timerEndEpochMs - Date.now()) / 1000));
+        if (left !== state.diagnostic.secondsLeft) { state.diagnostic.secondsLeft = left; syncTimerDomOnly(); }
+        if (left <= 0) { stopDiagnosticTimer(); persist(); if (state.route === '/diagnostic') render(); }
+      }, 250);
+    }
+    function stopMockTimer() {
+      if (mockTimerInterval) clearInterval(mockTimerInterval);
+      mockTimerInterval = null; mockEndEpochMs = null; state.quiz.mockRunning = false;
+    }
+    function startMockTimer() {
+      stopMockTimer();
+      mockEndEpochMs = Date.now() + Math.max(0, state.quiz.mockSecondsLeft) * 1000;
+      state.quiz.mockRunning = true;
+      syncTimerDomOnly();
+      mockTimerInterval = setInterval(() => {
+        if (!state.quiz.mockRunning || !mockEndEpochMs) return stopMockTimer();
+        const left = Math.max(0, Math.ceil((mockEndEpochMs - Date.now()) / 1000));
+        if (left !== state.quiz.mockSecondsLeft) { state.quiz.mockSecondsLeft = left; syncTimerDomOnly(); }
+        if (left <= 0) { stopMockTimer(); persist(); if (state.route === '/quiz') render(); }
+      }, 250);
+    }
+
+    function switchProfile(nextId) {
+      if (nextId === state.profileId) return;
+      stopDiagnosticTimer(); stopMockTimer();
+      const ws = getWorkspaces();
+      ws[state.profileId] = JSON.parse(JSON.stringify(state));
+      saveWorkspaces(ws);
+      state = ws[nextId] ? Object.assign(createDefaultState(), ws[nextId], { profileId: nextId, toast: null }) : Object.assign(createDefaultState(), { profileId: nextId });
+      persist(); showToast(`Switched to ${nextId}`);
+    }
+
+    function isQuarantined(q) {
+      return Array.isArray(q.flags) && (q.flags.includes('MISSING DATA') || q.flags.includes('UNVERIFIED'));
+    }
+
+    function deduplicateQuestions(list) {
+      const seen = new Map();
+      const kept = [];
+      const duplicates = [];
+      list.forEach(q => {
+        const fp = String(q.stem || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 80);
+        if (seen.has(fp)) duplicates.push({ keptId: seen.get(fp), droppedId: q.question_id });
+        else { seen.set(fp, q.question_id); kept.push(q); }
+      });
+      return { kept, duplicates };
+    }
+
+    function getCachedExplanation(q, mode) {
+      const key = `${state.profileId}:${q.question_id}:${mode}:${q.correct_answer}`;
+      if (explanationCache[key]) {
+        state.explanationCacheStats.hits += 1;
+        state.explanationCacheStats.savedUsd = Number((state.explanationCacheStats.savedUsd + 0.004).toFixed(3));
+        return { hit: true, text: explanationCache[key] };
+      }
+      const ok = Array.isArray(q.options) && q.options.includes(q.correct_answer);
+      const text = `${q.official_or_verified_solution} [${ok ? 'Option verified' : 'UNVERIFIED'}]`;
+      explanationCache[key] = text;
+      state.explanationCacheStats.misses += 1;
+      saveCache();
+      return { hit: false, text };
+    }
+
+    function computeAnalytics() {
+      const active = state.questions.filter(q => {
+        if (state.batchFilter !== 'ALL' && q.year_or_batch !== state.batchFilter) return false;
+        if (!state.includeQuarantinedInScoring && isQuarantined(q)) return false;
+        return true;
+      });
+      const map = {};
+      active.forEach(q => {
+        const w = state.weights[q.source_type] ?? 1;
+        if (!map[q.lesson_tag]) map[q.lesson_tag] = { lesson_tag: q.lesson_tag, domain: q.domain, weightedSum: 0 };
+        map[q.lesson_tag].weightedSum += w;
+      });
+      const totalW = Object.values(map).reduce((s, x) => s + x.weightedSum, 0) || 1;
+      const rows = Object.values(map).map(x => {
+        const sharePct = Number(((x.weightedSum / totalW) * 100).toFixed(1));
+        const pre = Math.round((state.preTestScores[x.lesson_tag] ?? 0.5) * 100);
+        const mastery = Math.round((state.postTestScores[x.lesson_tag] ?? pre / 100) * 100);
+        const priorityScore = Number((sharePct * (0.35 + state.accuracyWeight * (1 - mastery / 100) * 1.6)).toFixed(1));
+        return { ...x, sharePct, pre, mastery, priorityScore };
+      }).sort((a, b) => b.priorityScore - a.priorityScore);
+      const avgPre = rows.length ? Math.round(rows.reduce((s, r) => s + r.pre, 0) / rows.length) : 0;
+      const avgCurrent = rows.length ? Math.round(rows.reduce((s, r) => s + r.mastery, 0) / rows.length) : 0;
+      const readiness = Math.min(100, Math.round(avgCurrent * 0.85 + Math.min(15, state.quiz.history.length * 1.5)));
+      return { rows, avgPre, avgCurrent, readiness, delta: avgCurrent - avgPre, nextBest: rows[0] || null };
+    }
+
+    function validateJsonl(raw) {
+      const lines = raw.split('\n').map(l => l.trim()).filter(Boolean);
+      const parsed = [];
+      lines.forEach((line, i) => {
+        try {
+          const obj = JSON.parse(line);
+          const flags = Array.isArray(obj.flags) ? [...obj.flags] : [];
+          if (!obj.stem || !obj.correct_answer) flags.push('MISSING DATA');
+          parsed.push({
+            question_id: obj.question_id || `IMP-${i + 1}`,
+            source_type: SOURCE_META[obj.source_type] ? obj.source_type : 'action_mock',
+            year_or_batch: obj.year_or_batch || state.importer.uploadBatchTag,
+            domain: obj.domain || 'Technology',
+            lesson_tag: obj.lesson_tag || 'Cache & Memory Hierarchy',
+            stem: obj.stem || '[MISSING STEM]',
+            options: Array.isArray(obj.options) ? obj.options : ['A', 'B'],
+            correct_answer: obj.correct_answer || '',
+            official_or_verified_solution: obj.official_or_verified_solution || 'Pending verification.',
+            flags
+          });
+        } catch (e) {}
+      });
+      return { totalLines: lines.length, validCount: parsed.length, parsed };
+    }
+
+    function renderDashboard(a) {
+      return `
+        <div class="space-y-6 animate-fade">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div class="bg-surface border border-slate-200 rounded-xl p-4"><div class="text-xs text-slate-500">Readiness</div><div class="text-3xl font-bold text-navy">${a.readiness}%</div><div class="text-xs text-emerald-700">${a.delta >= 0 ? '+' : ''}${a.delta} pts</div></div>
+            <div class="bg-surface border border-slate-200 rounded-xl p-4"><div class="text-xs text-slate-500">Active Bank</div><div class="text-3xl font-bold">${state.questions.length}</div><div class="text-xs text-slate-500">${state.quarantinedQuestions.length} quarantined</div></div>
+            <div class="bg-surface border border-slate-200 rounded-xl p-4"><div class="text-xs text-slate-500">Cache Savings</div><div class="text-3xl font-bold text-emerald-700">$${state.explanationCacheStats.savedUsd.toFixed(3)}</div><div class="text-xs text-slate-500">${state.explanationCacheStats.hits} hits</div></div>
+          </div>
+          <div class="bg-surface border border-slate-200 rounded-xl p-5">
+            <h2 class="text-base font-semibold mb-3">Priority Topics</h2>
+            <table class="w-full text-xs text-left">
+              <thead><tr class="border-b text-slate-500"><th class="py-2">Lesson</th><th>Share</th><th>Pre → Now</th><th class="text-right">Priority</th></tr></thead>
+              <tbody class="divide-y">${a.rows.map(r => `<tr><td class="py-2 font-medium">${escapeHtml(r.lesson_tag)}</td><td>${r.sharePct}%</td><td>${r.pre}% → ${r.mastery}%</td><td class="text-right font-mono font-bold text-navy">${r.priorityScore}</td></tr>`).join('')}</tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderDiagnostic(a) {
+      const q = state.questions[state.diagnostic.index % state.questions.length];
+      if (!q) return `<div class="bg-surface border rounded-xl p-6">No questions are available. Import a JSONL bank first.</div>`;
+      return `
+        <div class="bg-surface border border-slate-200 rounded-xl p-6 space-y-4 animate-fade">
+          <div class="flex items-center justify-between">
+            <div class="flex gap-2">
+              <button data-diag-mode="pre" class="px-3 py-1.5 text-xs rounded-lg border ${state.diagnostic.mode === 'pre' ? 'bg-navy text-white' : ''}">Pre-Test</button>
+              <button data-diag-mode="post" class="px-3 py-1.5 text-xs rounded-lg border ${state.diagnostic.mode === 'post' ? 'bg-emerald-700 text-white' : ''}">Post-Test</button>
+            </div>
+            <div class="flex items-center gap-2">
+              <span id="diag-timer-display" aria-live="off" class="timer-display font-mono text-xs px-3 py-1.5 rounded-lg ${timerTone(state.diagnostic.secondsLeft)}">${formatTimer(state.diagnostic.secondsLeft)}</span>
+              <button id="diag-timer-toggle" class="px-3 py-1.5 text-xs rounded-lg border">${state.diagnostic.running ? 'Pause' : 'Start'}</button>
+            </div>
+          </div>
+          <div class="text-xs font-mono text-slate-500">${q.question_id} · Baseline ${a.avgPre}% → ${a.avgCurrent}% · Question ${state.diagnostic.index + 1}</div>
+          <p class="text-base font-medium">${escapeHtml(q.stem)}</p>
+          <div class="space-y-2">${q.options.map(o => `<button data-diag-opt="${escapeHtml(o)}" class="w-full text-left px-4 py-3 rounded-xl border text-sm ${state.diagnostic.selectedOption === o ? 'border-navy bg-indigo-50' : 'hover:bg-slate-50'}">${escapeHtml(o)}</button>`).join('')}</div>
+          <div class="flex justify-end gap-2">
+            ${state.diagnostic.submitted ? `<button id="diag-next" class="px-4 py-2 text-xs rounded-lg bg-emerald-600 text-white">Next →</button>` : `<button id="diag-submit" class="px-4 py-2 text-xs rounded-lg bg-navy text-white" ${state.diagnostic.selectedOption ? '' : 'disabled'}>Check Answer</button>`}
+          </div>
+          ${state.diagnostic.submitted ? `<div class="p-3 rounded-xl ${state.diagnostic.selectedOption === q.correct_answer ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-800'} text-sm"><strong>${state.diagnostic.selectedOption === q.correct_answer ? 'Correct' : 'Incorrect'}.</strong> Answer: ${escapeHtml(q.correct_answer)}<div class="mt-1 text-xs font-mono text-slate-700">${escapeHtml(q.official_or_verified_solution)}</div></div>` : ''}
+        </div>
+      `;
+    }
+
+    function renderReviewer() {
+      const active = REVIEWER_LESSONS.find(l => l.id === state.reviewer.selectedId) || REVIEWER_LESSONS[0];
+      const linkedQ = state.questions.find(q => q.lesson_tag === active.lesson_tag) || state.questions[0];
+      const cached = getCachedExplanation(linkedQ, 'reviewer');
+      const editing = state.reviewer.editingKeyQid === linkedQ.question_id;
+      return `
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 animate-fade">
+          <div class="lg:col-span-4 bg-surface border border-slate-200 rounded-xl p-4 space-y-2">
+            ${REVIEWER_LESSONS.map(l => `<button data-rev-id="${l.id}" class="w-full text-left p-3 rounded-xl border ${l.id === active.id ? 'border-navy bg-indigo-50' : 'border-slate-200'}"><div class="text-xs font-semibold">${escapeHtml(l.lesson_tag)}</div></button>`).join('')}
+          </div>
+          <div class="lg:col-span-8 bg-surface border border-slate-200 rounded-xl p-6 space-y-3">
+            <div class="flex justify-between items-center">
+              <h2 class="text-lg font-bold">${escapeHtml(active.lesson_tag)}</h2>
+              <button id="open-key-editor-btn" class="px-3 py-1.5 text-xs rounded-lg border border-amber-300 bg-amber-50">Flag / Fix Key</button>
+            </div>
+            ${editing ? `<div class="p-3 rounded-xl bg-amber-50 border border-amber-300 space-y-2"><select id="key-draft-answer" class="w-full text-xs border rounded p-2 bg-white">${linkedQ.options.map(o => `<option value="${escapeHtml(o)}" ${o === linkedQ.correct_answer ? 'selected' : ''}>${escapeHtml(o)}</option>`).join('')}</select><button id="save-key-audit-btn" class="px-3 py-1.5 text-xs rounded bg-emerald-700 text-white">Save Key</button></div>` : ''}
+            <div class="p-3 rounded-xl bg-indigo-50 text-sm"><strong>Analogy:</strong> ${escapeHtml(active.analogy)}</div>
+            <div class="p-3 rounded-xl bg-slate-50 text-sm"><strong>Definition:</strong> ${escapeHtml(active.definition)}</div>
+            <div class="p-3 rounded-xl bg-amber-50 text-sm"><strong>Trap:</strong> ${escapeHtml(active.trap)}</div>
+            <div class="p-3 rounded-xl bg-slate-900 text-emerald-300 text-xs font-mono">${escapeHtml(cached.text)}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderQuiz() {
+      const q = state.questions.find(x => x.question_id === state.quiz.currentId) || state.questions[0];
+      if (!q) return `<div class="bg-surface border rounded-xl p-6">No questions are available. Import a JSONL bank first.</div>`;
+      const isVariant = state.quiz.mode === 'grounded_variant';
+      return `
+        <div class="bg-surface border border-slate-200 rounded-xl p-6 space-y-4 animate-fade">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap gap-2">
+              ${[['weak_freq','Weak + High-Freq'],['random','Random'],['srs','SRS Due'],['mock_exam','Timed Mock'],['grounded_variant','Grounded Variant']].map(([m,l]) => `<button data-quiz-mode="${m}" class="px-3 py-1.5 text-xs rounded-lg border ${state.quiz.mode === m ? 'bg-navy text-white' : ''}">${l}</button>`).join('')}
+            </div>
+            ${state.quiz.mode === 'mock_exam' ? `<span id="mock-timer-display" class="timer-display font-mono text-xs px-3 py-1.5 rounded-lg ${timerTone(state.quiz.mockSecondsLeft)}">${formatTimer(state.quiz.mockSecondsLeft)}</span>` : ''}
+          </div>
+          <div class="text-xs font-mono">${escapeHtml(q.question_id)} ${isVariant ? '· SYNTHETIC VARIANT' : ''}</div>
+          <p class="text-base font-medium">${escapeHtml(q.stem)}</p>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+            ${q.options.map(opt => `<button data-quiz-opt="${escapeHtml(opt)}" class="text-left px-4 py-3 rounded-xl border text-sm ${state.quiz.selectedOption === opt ? 'border-navy bg-indigo-50' : ''}">${escapeHtml(opt)}</button>`).join('')}
+          </div>
+          <div class="flex justify-end gap-2">
+            ${!state.quiz.submitted ? `<button id="quiz-submit" class="px-4 py-2 text-xs rounded-lg bg-navy text-white" ${state.quiz.selectedOption ? '' : 'disabled'}>Check Answer</button>` : `<button id="quiz-next" class="px-4 py-2 text-xs rounded-lg bg-emerald-600 text-white">Next →</button>`}
+          </div>
+          ${state.quiz.submitted ? `<div class="p-3 rounded-xl ${state.quiz.selectedOption === q.correct_answer ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-800'} text-sm"><strong>${state.quiz.selectedOption === q.correct_answer ? 'Correct' : 'Incorrect'}.</strong> Answer: ${escapeHtml(q.correct_answer)}<div class="mt-1 text-xs font-mono text-slate-700">${escapeHtml(getCachedExplanation(q, 'quiz').text)}</div></div>` : ''}
+        </div>
+      `;
+    }
+
+    function renderImport() {
+      return `
+        <div class="bg-surface border border-slate-200 rounded-xl p-5 space-y-3 animate-fade">
+          <div class="flex gap-2">
+            <select id="imp-batch-tag" class="text-xs border rounded px-2.5 py-1.5">${EXAM_BATCH_TAGS.map(t => `<option value="${t}" ${state.importer.uploadBatchTag === t ? 'selected' : ''}>${t}</option>`).join('')}</select>
+            <button id="btn-validate-jsonl" class="px-3 py-1.5 text-xs rounded bg-navy text-white">Validate</button>
+            <button id="btn-enqueue-job" class="px-3 py-1.5 text-xs rounded bg-emerald-600 text-white">Sync to Backend & Import</button>
+          </div>
+          <textarea id="jsonl-textarea" rows="8" class="w-full font-mono text-xs border rounded-xl p-3 bg-slate-50">${escapeHtml(state.importer.rawText)}</textarea>
+          ${state.importer.report ? `<div class="text-xs font-mono">Valid: ${state.importer.report.validCount}/${state.importer.report.totalLines}</div>` : ''}
+        </div>
+      `;
+    }
+
+    function render() {
+      const a = computeAnalytics();
+      const nav = [['/dashboard','Dashboard'],['/diagnostic','Diagnostic'],['/reviewer','Reviewer'],['/quiz','Quiz'],['/import','Import / ETL']];
+      document.getElementById('app').innerHTML = `
+        <header class="sticky top-0 z-30 bg-white border-b border-slate-200">
+          <div class="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2">
+              <span class="font-bold text-sm text-navy">PhilNITS Studio</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-mono border ${backendOnline ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-100 text-slate-600'}">${backendOnline ? 'API Online' : 'Local Mode'}</span>
+              <select id="profile-switcher" class="text-xs border rounded px-2 py-1"><option value="trainee-a" ${state.profileId === 'trainee-a' ? 'selected' : ''}>Trainee A</option><option value="trainee-b" ${state.profileId === 'trainee-b' ? 'selected' : ''}>Trainee B</option></select>
+            </div>
+            <nav class="flex gap-1">${nav.map(([p,l]) => `<button data-nav="${p}" class="px-3 py-1.5 rounded-lg text-xs ${state.route === p ? 'bg-navy text-white' : 'hover:bg-slate-100'}">${l}</button>`).join('')}</nav>
+          </div>
+        </header>
+        <main class="flex-1 max-w-7xl w-full mx-auto px-4 py-6">
+          ${state.route === '/dashboard' ? renderDashboard(a) : ''}
+          ${state.route === '/diagnostic' ? renderDiagnostic(a) : ''}
+          ${state.route === '/reviewer' ? renderReviewer() : ''}
+          ${state.route === '/quiz' ? renderQuiz() : ''}
+          ${state.route === '/import' ? renderImport() : ''}
+        </main>
+        ${state.toast ? `<div class="fixed bottom-4 left-1/2 -translate-x-1/2 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs">${escapeHtml(state.toast)}</div>` : ''}
+      `;
+
+      document.querySelectorAll('[data-nav]').forEach(b => b.addEventListener('click', () => { stopDiagnosticTimer(); stopMockTimer(); state.route = b.getAttribute('data-nav'); persist(); render(); }));
+      document.getElementById('profile-switcher')?.addEventListener('change', e => switchProfile(e.target.value));
+      document.querySelectorAll('[data-diag-mode]').forEach(b => b.addEventListener('click', () => { stopDiagnosticTimer(); state.diagnostic.mode = b.getAttribute('data-diag-mode'); persist(); render(); }));
+      document.getElementById('diag-timer-toggle')?.addEventListener('click', () => { if (state.diagnostic.running) stopDiagnosticTimer(); else startDiagnosticTimer(); persist(); render(); });
+      document.querySelectorAll('[data-rev-id]').forEach(b => b.addEventListener('click', () => { state.reviewer.selectedId = b.getAttribute('data-rev-id'); state.reviewer.editingKeyQid = null; render(); }));
+      document.getElementById('open-key-editor-btn')?.addEventListener('click', () => { const active = REVIEWER_LESSONS.find(l => l.id === state.reviewer.selectedId) || REVIEWER_LESSONS[0]; const q = state.questions.find(x => x.lesson_tag === active.lesson_tag) || state.questions[0]; state.reviewer.editingKeyQid = q.question_id; render(); });
+      document.getElementById('save-key-audit-btn')?.addEventListener('click', async () => {
+        const q = state.questions.find(x => x.question_id === state.reviewer.editingKeyQid);
+        const nextAns = document.getElementById('key-draft-answer')?.value || q?.correct_answer;
+        if (q) {
+          q.correct_answer = nextAns; explanationCache = {}; saveCache();
+          if (backendOnline) { try { await apiPost(`/questions/${encodeURIComponent(q.question_id)}/audit-key`, { profile_id: state.profileId, correct_answer: nextAns, reason: 'Manual key audit' }); } catch (e) {} }
+        }
+        state.reviewer.editingKeyQid = null; persist(); showToast('Answer key updated');
+      });
+      document.querySelectorAll('[data-quiz-mode]').forEach(b => b.addEventListener('click', async () => {
+        state.quiz.mode = b.getAttribute('data-quiz-mode');
+        state.quiz.submitted = false;
+        state.quiz.selectedOption = null;
+        if (backendOnline) {
+          try {
+            const result = await apiPost('/quiz/generate', { profile_id: state.profileId, mode: state.quiz.mode, source_type: state.quiz.source, batch_tag: state.quiz.batchTag, limit: 80, pre_test_scores: state.preTestScores, attempts: state.quiz.history.map(h => ({ question_id: h.question_id, lesson_tag: h.lesson_tag, correct: h.correct, elapsed_sec: h.elapsed_sec || 40 })) });
+            if (Array.isArray(result.items) && result.items.length) { state.questions = result.items; state.quiz.currentId = result.items[0].question_id; }
+          } catch (e) {}
+        }
+        persist(); render();
+      }));
+      document.querySelectorAll('[data-quiz-opt]').forEach(b => b.addEventListener('click', () => { if (!state.quiz.submitted) { state.quiz.selectedOption = b.getAttribute('data-quiz-opt'); render(); } }));
+      document.getElementById('quiz-submit')?.addEventListener('click', async () => {
+        const q = state.questions.find(x => x.question_id === state.quiz.currentId) || state.questions[0];
+        if (!q || !state.quiz.selectedOption) return;
+        const correct = state.quiz.selectedOption === q.correct_answer;
+        state.quiz.submitted = true;
+        state.quiz.history.push({ ts: Date.now(), question_id: q.question_id, lesson_tag: q.lesson_tag, correct, elapsed_sec: 40 });
+        persist();
+        if (backendOnline) {
+          try { await apiPost('/attempts', { profile_id: state.profileId, source: 'quiz', attempts: [{ question_id: q.question_id, lesson_tag: q.lesson_tag, correct, elapsed_sec: 40 }] }); } catch (e) {}
+        }
+        render();
+      });
+      document.getElementById('quiz-next')?.addEventListener('click', () => { const idx = state.questions.findIndex(x => x.question_id === state.quiz.currentId); state.quiz.currentId = state.questions[(idx + 1) % state.questions.length].question_id; state.quiz.submitted = false; state.quiz.selectedOption = null; persist(); render(); });
+      document.getElementById('btn-validate-jsonl')?.addEventListener('click', () => { state.importer.rawText = document.getElementById('jsonl-textarea')?.value || ''; const rep = validateJsonl(state.importer.rawText); state.importer.report = rep; state.importer.dedupReport = deduplicateQuestions(rep.parsed); persist(); render(); });
+      document.getElementById('btn-enqueue-job')?.addEventListener('click', async () => {
+        state.importer.rawText = document.getElementById('jsonl-textarea')?.value || '';
+        const rep = validateJsonl(state.importer.rawText);
+        const dedup = deduplicateQuestions(rep.parsed);
+        state.questions = dedup.kept;
+        if (backendOnline) { try { await apiPost('/questions/ingest', { profile_id: state.profileId, jsonl_lines: state.importer.rawText.split('\n').filter(Boolean), batch_tag_override: document.getElementById('imp-batch-tag')?.value || '2026_AM', export_jsonl: true }); await probeBackend(); } catch (e) {} }
+        persist(); showToast('Imported & synced');
+      });
+      document.querySelectorAll('[data-diag-opt]').forEach(b => b.addEventListener('click', () => { if (!state.diagnostic.submitted) { state.diagnostic.selectedOption = b.getAttribute('data-diag-opt'); render(); } }));
+      document.getElementById('diag-submit')?.addEventListener('click', async () => {
+        const q = state.questions[state.diagnostic.index % state.questions.length];
+        if (!q || !state.diagnostic.selectedOption) return;
+        const correct = state.diagnostic.selectedOption === q.correct_answer;
+        state.diagnostic.submitted = true;
+        state.diagnostic.answers[q.question_id] = state.diagnostic.selectedOption;
+        state.diagnostic.history.push({ question_id: q.question_id, lesson_tag: q.lesson_tag, correct, elapsed_sec: 40 });
+        persist();
+        if (backendOnline) {
+          try { await apiPost('/attempts', { profile_id: state.profileId, source: 'diagnostic', attempts: [{ question_id: q.question_id, lesson_tag: q.lesson_tag, correct, elapsed_sec: 40 }] }); } catch (e) {}
+        }
+        render();
+      });
+      document.getElementById('diag-next')?.addEventListener('click', () => { state.diagnostic.index = (state.diagnostic.index + 1) % state.questions.length; state.diagnostic.selectedOption = null; state.diagnostic.submitted = false; persist(); render(); });
+    }
+
+    function persist() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {} }
+    function showToast(msg) { state.toast = msg; render(); setTimeout(() => { if (state.toast === msg) { state.toast = null; render(); } }, 2000); }
+    function escapeHtml(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+    function formatTimer(sec) { const s = Math.max(0, Number(sec) || 0); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; }
+    function timerTone(sec) { return sec <= 60 ? 'bg-rose-100 text-rose-800' : sec <= 180 ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-800'; }
+    function syncTimerDomOnly() {
+      const diagnosticEl = document.getElementById('diag-timer-display');
+      if (diagnosticEl) diagnosticEl.textContent = formatTimer(state.diagnostic.secondsLeft);
+      const mockEl = document.getElementById('mock-timer-display');
+      if (mockEl) mockEl.textContent = formatTimer(state.quiz.mockSecondsLeft);
+    }
+
+    if (!state.quiz.currentId) state.quiz.currentId = state.questions[0].question_id;
+    render();
+    probeBackend();
+  })();
+  </script>
+</body>
+</html>
